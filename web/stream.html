@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>PaperTrail Raw Stream</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      background: #050807;
+      color: #d6e3dc;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 13px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html,
+    body {
+      min-height: 100%;
+      margin: 0;
+      background: #050807;
+    }
+
+    #stream {
+      display: grid;
+      gap: 14px;
+      padding: 16px;
+    }
+
+    .event-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      min-width: 0;
+      border-bottom: 1px solid #17211c;
+      padding-bottom: 14px;
+    }
+
+    .event-prefix {
+      flex: 0 0 auto;
+      color: #8ce0b4;
+      font-weight: 800;
+      line-height: 1.55;
+      white-space: nowrap;
+    }
+
+    .event-row.result .event-prefix { color: #7dd3fc; }
+
+    pre {
+      min-width: 0;
+      margin: 0;
+      overflow-wrap: anywhere;
+      color: #d6e3dc;
+      font: inherit;
+      line-height: 1.55;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <main id="stream" aria-label="원본 에이전트 이벤트 스트림"></main>
+  <script>
+    "use strict";
+
+    const stream = document.getElementById("stream");
+    let activeSource = null;
+    let activeRunId = null;
+    let lastSequence = 0;
+
+    function runFromLocation() {
+      return new URLSearchParams(window.location.search).get("run") || "";
+    }
+
+    function closeSource() {
+      if (activeSource) {
+        activeSource.close();
+        activeSource = null;
+      }
+    }
+
+    function eventPrefix(envelope) {
+      if (!envelope || envelope.type === undefined) return "";
+      if (envelope.type === "tool_call") return "▶";
+      if (envelope.type === "tool_result") {
+        const elapsed = envelope.payload && envelope.payload.elapsed_ms;
+        return elapsed === undefined || elapsed === null ? "◀" : `◀ ${elapsed}ms`;
+      }
+      return "";
+    }
+
+    function appendEvent(rawData) {
+      let envelope;
+      let pretty = rawData;
+      try {
+        envelope = JSON.parse(rawData);
+        pretty = JSON.stringify(envelope, null, 2);
+      } catch (_error) {
+        envelope = null;
+      }
+
+      const row = document.createElement("div");
+      row.className = envelope && envelope.type === "tool_result" ? "event-row result" : "event-row";
+
+      const prefixText = eventPrefix(envelope);
+      if (prefixText) {
+        const prefix = document.createElement("span");
+        prefix.className = "event-prefix";
+        prefix.textContent = prefixText;
+        prefix.setAttribute("aria-hidden", "true");
+        row.append(prefix);
+      }
+
+      const json = document.createElement("pre");
+      json.textContent = pretty;
+      row.append(json);
+      stream.append(row);
+
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
+      });
+    }
+
+    function connect(runId) {
+      closeSource();
+      stream.replaceChildren();
+      activeRunId = runId;
+      lastSequence = 0;
+      if (!runId) return;
+
+      const source = new EventSource(`/events/${encodeURIComponent(runId)}`);
+      activeSource = source;
+
+      source.addEventListener("data", (event) => {
+        if (source !== activeSource || runId !== activeRunId) return;
+        const sequence = Number(event.lastEventId);
+        if (Number.isFinite(sequence) && sequence > 0) {
+          if (sequence <= lastSequence) return;
+          lastSequence = sequence;
+        }
+        appendEvent(event.data);
+        try {
+          const envelope = JSON.parse(event.data);
+          if (envelope && envelope.type === "done") closeSource();
+        } catch (_error) {
+          // The raw payload has already been shown exactly as received.
+        }
+      });
+    }
+
+    window.addEventListener("pagehide", closeSource);
+    window.addEventListener("popstate", () => connect(runFromLocation()));
+    connect(runFromLocation());
+  </script>
+</body>
+</html>

@@ -1,0 +1,878 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>PaperTrail — 근거가 보이는 팩트체크</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17231d;
+      --muted: #64736b;
+      --paper: #f5f1e8;
+      --panel: #fffdf8;
+      --line: #d9ded8;
+      --green: #0f766e;
+      --green-dark: #164e47;
+      --amber: #d97706;
+      --amber-soft: #fff4d8;
+      --blue: #0e7490;
+      --shadow: 0 18px 48px rgb(40 57 48 / 10%);
+      font-family: Inter, Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+      font-size: 16px;
+    }
+
+    html.demo { font-size: 120%; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 0%, rgb(15 118 110 / 10%), transparent 30rem),
+        linear-gradient(180deg, #f8f5ed 0%, var(--paper) 100%);
+    }
+
+    button,
+    textarea { font: inherit; }
+
+    button,
+    a { -webkit-tap-highlight-color: transparent; }
+
+    .masthead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 18px clamp(18px, 3vw, 42px);
+      border-bottom: 1px solid rgb(23 35 29 / 12%);
+      background: rgb(255 253 248 / 86%);
+      backdrop-filter: blur(16px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      display: grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border-radius: 10px 10px 10px 3px;
+      color: white;
+      background: var(--green-dark);
+      box-shadow: 4px 4px 0 #9ed3c4;
+      font-family: Georgia, serif;
+      font-weight: 800;
+    }
+
+    .brand-name {
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 1.35rem;
+      font-weight: 800;
+      letter-spacing: -.02em;
+    }
+
+    .brand-subtitle {
+      color: var(--muted);
+      font-size: .76rem;
+      font-weight: 650;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .status {
+      max-width: 46vw;
+      overflow: hidden;
+      color: var(--muted);
+      font-size: .82rem;
+      font-weight: 650;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .workspace {
+      width: min(1880px, 100%);
+      margin: 0 auto;
+      padding: 22px clamp(14px, 2.2vw, 34px) 34px;
+    }
+
+    .claim-form {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding: 12px;
+      border: 1px solid rgb(15 118 110 / 26%);
+      border-radius: 18px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+
+    .claim-input {
+      width: 100%;
+      min-height: 62px;
+      max-height: 180px;
+      resize: vertical;
+      border: 0;
+      outline: 0;
+      padding: 10px 12px;
+      color: var(--ink);
+      background: transparent;
+      line-height: 1.55;
+    }
+
+    .claim-input::placeholder { color: #8a978f; }
+
+    .run-button {
+      align-self: stretch;
+      min-width: 132px;
+      border: 0;
+      border-radius: 13px;
+      padding: 12px 20px;
+      color: white;
+      background: var(--green-dark);
+      box-shadow: 0 7px 18px rgb(22 78 71 / 20%);
+      cursor: pointer;
+      font-weight: 800;
+    }
+
+    .run-button:hover { background: #0f5f57; }
+    .run-button:focus-visible { outline: 3px solid #5eead4; outline-offset: 2px; }
+    .run-button:disabled { cursor: wait; opacity: .62; }
+
+    .panes {
+      display: grid;
+      grid-template-columns: minmax(270px, .82fr) minmax(330px, 1fr) minmax(390px, 1.28fr);
+      gap: 16px;
+      align-items: stretch;
+    }
+
+    .pane {
+      min-width: 0;
+      height: clamp(460px, calc(100vh - 250px), 760px);
+      min-height: 0;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--panel);
+      box-shadow: 0 12px 36px rgb(40 57 48 / 7%);
+    }
+
+    .pane-head {
+      display: flex;
+      min-height: 61px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 17px;
+      border-bottom: 1px solid var(--line);
+      background: #fffefb;
+    }
+
+    .pane-kicker {
+      color: var(--green);
+      font-size: .68rem;
+      font-weight: 850;
+      letter-spacing: .12em;
+    }
+
+    .pane-title {
+      margin: 3px 0 0;
+      font-size: 1rem;
+      letter-spacing: -.015em;
+    }
+
+    .pane-body {
+      height: calc(100% - 61px);
+      min-height: 0;
+      overflow: auto;
+      padding: 16px;
+    }
+
+    .empty-state {
+      display: grid;
+      min-height: 300px;
+      place-items: center;
+      padding: 30px;
+      color: var(--muted);
+      text-align: center;
+      line-height: 1.7;
+    }
+
+    .plan-meta {
+      margin-bottom: 13px;
+      color: var(--muted);
+      font-size: .78rem;
+    }
+
+    .plan-card {
+      margin-bottom: 12px;
+      padding: 14px;
+      border: 1px solid #dce4df;
+      border-radius: 13px;
+      background: #fff;
+    }
+
+    .plan-card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 11px;
+    }
+
+    .claim-text {
+      margin: 0;
+      font-size: .92rem;
+      line-height: 1.48;
+    }
+
+    .kind-badge,
+    .tool-badge {
+      flex: 0 0 auto;
+      border-radius: 999px;
+      padding: 4px 8px;
+      color: var(--green-dark);
+      background: #dff5ed;
+      font: 750 .66rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .route {
+      margin-top: 9px;
+      padding: 10px;
+      border-left: 3px solid #8bc7b8;
+      border-radius: 0 9px 9px 0;
+      background: #f3f8f5;
+    }
+
+    .route-query {
+      display: block;
+      margin: 7px 0;
+      overflow-wrap: anywhere;
+      color: #254438;
+      font: 650 .73rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .route-why,
+    .stop-condition,
+    .reframed-note {
+      margin: 0;
+      color: var(--muted);
+      font-size: .75rem;
+      line-height: 1.5;
+    }
+
+    .stop-condition {
+      margin-top: 11px;
+      padding-top: 9px;
+      border-top: 1px dashed #d4ddd7;
+    }
+
+    .plan-alert {
+      margin-bottom: 10px;
+      border: 1px solid #f0bd68;
+      border-radius: 10px;
+      padding: 10px 11px;
+      color: #7c4708;
+      background: var(--amber-soft);
+      font-size: .76rem;
+      line-height: 1.45;
+    }
+
+    .plan-alert.flash { animation: amber-flash 1.15s ease-out; }
+
+    @keyframes amber-flash {
+      0%, 28% { background: #fbbf24; box-shadow: 0 0 0 5px rgb(251 191 36 / 25%); }
+      100% { background: var(--amber-soft); box-shadow: none; }
+    }
+
+    .stream-pane .pane-body {
+      padding: 0;
+      overflow: hidden;
+      background: #050807;
+    }
+
+    .raw-frame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      border: 0;
+      background: #050807;
+    }
+
+    .popout-link {
+      color: var(--green);
+      font-size: .76rem;
+      font-weight: 750;
+      text-underline-offset: 3px;
+    }
+
+    .popout-link[aria-disabled="true"] {
+      pointer-events: none;
+      color: #96a29b;
+      text-decoration: none;
+    }
+
+    .verdict-pane .pane-body { padding: 0; }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+    }
+
+    .tab {
+      border: 1px solid #d6dfda;
+      border-radius: 999px;
+      padding: 6px 10px;
+      color: var(--muted);
+      background: white;
+      cursor: pointer;
+      font-size: .7rem;
+      font-weight: 750;
+    }
+
+    .tab[aria-selected="true"] {
+      border-color: var(--green);
+      color: white;
+      background: var(--green);
+    }
+
+    .tab:focus-visible { outline: 3px solid #99f6e4; outline-offset: 2px; }
+
+    .report-view,
+    .viz-view { min-height: 100%; }
+
+    .report-host { padding: 16px; }
+
+    .viz-frame {
+      display: block;
+      width: 100%;
+      min-height: 100%;
+      border: 0;
+      background: white;
+    }
+
+    .skeleton { padding: 18px; }
+
+    .skeleton-block {
+      height: 18px;
+      margin-bottom: 12px;
+      overflow: hidden;
+      border-radius: 7px;
+      background: #e5e9e6;
+      position: relative;
+    }
+
+    .skeleton-block::after {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent, rgb(255 255 255 / 82%), transparent);
+      content: "";
+      transform: translateX(-100%);
+      animation: shimmer 1.35s infinite;
+    }
+
+    .skeleton-block.hero { height: 76px; }
+    .skeleton-block.card { height: 148px; margin-top: 22px; }
+    .skeleton-block.short { width: 62%; }
+
+    @keyframes shimmer { to { transform: translateX(100%); } }
+
+    .ui-error {
+      margin: 18px;
+      border: 1px solid #f3a6a6;
+      border-radius: 12px;
+      padding: 14px;
+      color: #991b1b;
+      background: #fff1f2;
+      font-size: .82rem;
+      line-height: 1.5;
+    }
+
+    @media (max-width: 1240px) {
+      .panes { grid-template-columns: minmax(290px, .85fr) minmax(420px, 1.15fr); }
+      .verdict-pane { grid-column: 1 / -1; height: min(70vh, 620px); }
+      .report-view, .viz-view, .viz-frame { min-height: 100%; }
+    }
+
+    @media (max-width: 790px) {
+      .masthead { align-items: flex-start; }
+      .brand-subtitle, .status { display: none; }
+      .workspace { padding-inline: 10px; }
+      .claim-form, .panes { grid-template-columns: 1fr; }
+      .run-button { min-height: 50px; }
+      .pane, .verdict-pane { grid-column: auto; height: 520px; min-height: 0; }
+      .pane-body, .raw-frame { min-height: 0; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">P</div>
+      <div>
+        <div class="brand-name">PaperTrail</div>
+        <div class="brand-subtitle">Evidence you can inspect</div>
+      </div>
+    </div>
+    <div class="status" id="status" role="status" aria-live="polite">주장을 입력하면 검증 경로가 실시간으로 펼쳐집니다.</div>
+  </header>
+
+  <main class="workspace">
+    <form class="claim-form" id="claim-form">
+      <label for="claim-input" hidden>검증할 주장</label>
+      <textarea
+        class="claim-input"
+        id="claim-input"
+        maxlength="10000"
+        required
+        placeholder="검증할 주장을 붙여넣으세요 · Paste a claim to verify"
+      ></textarea>
+      <button class="run-button" id="run-button" type="submit">근거 추적 시작</button>
+    </form>
+
+    <section class="panes" aria-label="PaperTrail 검증 워크스페이스">
+      <article class="pane plan-pane" aria-labelledby="plan-title">
+        <header class="pane-head">
+          <div>
+            <div class="pane-kicker">01 · PLAN</div>
+            <h2 class="pane-title" id="plan-title">검증 설계</h2>
+          </div>
+        </header>
+        <div class="pane-body">
+          <div class="empty-state" id="plan-empty">원문을 원자 주장으로 나누고<br>각 주장에 맞는 근거 경로를 보여줍니다.</div>
+          <div id="plan-alerts" aria-live="polite"></div>
+          <div id="plan-content"></div>
+        </div>
+      </article>
+
+      <article class="pane stream-pane" aria-labelledby="stream-title">
+        <header class="pane-head">
+          <div>
+            <div class="pane-kicker">02 · RAW TRACE</div>
+            <h2 class="pane-title" id="stream-title">에이전트 원본 스트림</h2>
+          </div>
+          <a
+            class="popout-link"
+            id="popout-link"
+            aria-disabled="true"
+            target="_blank"
+            rel="noopener noreferrer"
+          >두 번째 화면에서 열기</a>
+        </header>
+        <div class="pane-body">
+          <iframe
+            class="raw-frame"
+            id="raw-frame"
+            title="원본 에이전트 이벤트"
+            src="/stream.html"
+            referrerpolicy="no-referrer"
+          ></iframe>
+        </div>
+      </article>
+
+      <article class="pane verdict-pane" aria-labelledby="verdict-title">
+        <header class="pane-head">
+          <div>
+            <div class="pane-kicker">03 · VERDICT</div>
+            <h2 class="pane-title" id="verdict-title">근거 판정 카드</h2>
+          </div>
+          <div class="tabs" role="tablist" aria-label="판정 결과 보기">
+            <button class="tab" id="report-tab" type="button" role="tab" aria-selected="true" aria-controls="report-view">판정</button>
+            <button class="tab" id="viz-tab" type="button" role="tab" aria-selected="false" aria-controls="viz-view" hidden>Evidence chart</button>
+          </div>
+        </header>
+        <div class="pane-body">
+          <section class="report-view" id="report-view" role="tabpanel" aria-labelledby="report-tab">
+            <div class="empty-state" id="verdict-empty">검증이 시작되면 판정 카드가<br>여기에 완성됩니다.</div>
+            <div class="skeleton" id="skeleton" aria-label="판정 생성 중" hidden>
+              <div class="skeleton-block hero"></div>
+              <div class="skeleton-block short"></div>
+              <div class="skeleton-block card"></div>
+              <div class="skeleton-block card"></div>
+            </div>
+            <div class="report-host" id="report-host"></div>
+          </section>
+          <section class="viz-view" id="viz-view" role="tabpanel" aria-labelledby="viz-tab" hidden>
+            <iframe
+              class="viz-frame"
+              id="viz-frame"
+              title="LINER evidence visualization"
+              sandbox="allow-scripts"
+              referrerpolicy="no-referrer"
+            ></iframe>
+          </section>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <script>
+    "use strict";
+
+    const claimForm = document.getElementById("claim-form");
+    const claimInput = document.getElementById("claim-input");
+    const runButton = document.getElementById("run-button");
+    const status = document.getElementById("status");
+    const planEmpty = document.getElementById("plan-empty");
+    const planAlerts = document.getElementById("plan-alerts");
+    const planContent = document.getElementById("plan-content");
+    const rawFrame = document.getElementById("raw-frame");
+    const popoutLink = document.getElementById("popout-link");
+    const verdictEmpty = document.getElementById("verdict-empty");
+    const skeleton = document.getElementById("skeleton");
+    const reportHost = document.getElementById("report-host");
+    const reportTab = document.getElementById("report-tab");
+    const vizTab = document.getElementById("viz-tab");
+    const reportView = document.getElementById("report-view");
+    const vizView = document.getElementById("viz-view");
+    const vizFrame = document.getElementById("viz-frame");
+
+    let activeSource = null;
+    let activeController = null;
+    let activeRunId = null;
+    let runGeneration = 0;
+
+    function setStatus(message) {
+      status.textContent = message;
+    }
+
+    function appendText(parent, tagName, className, value) {
+      const node = document.createElement(tagName);
+      if (className) node.className = className;
+      node.textContent = value === undefined || value === null ? "" : String(value);
+      parent.append(node);
+      return node;
+    }
+
+    function closeConnections() {
+      if (activeSource) {
+        activeSource.close();
+        activeSource = null;
+      }
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+    }
+
+    function resetWorkspace() {
+      closeConnections();
+      activeRunId = null;
+      planEmpty.hidden = false;
+      planAlerts.replaceChildren();
+      planContent.replaceChildren();
+      verdictEmpty.hidden = true;
+      skeleton.hidden = false;
+      reportHost.replaceChildren();
+      rawFrame.src = "/stream.html";
+      popoutLink.removeAttribute("href");
+      popoutLink.setAttribute("aria-disabled", "true");
+      vizTab.hidden = true;
+      vizFrame.setAttribute("sandbox", "allow-scripts");
+      vizFrame.setAttribute("referrerpolicy", "no-referrer");
+      vizFrame.srcdoc = "";
+      activateTab("report");
+    }
+
+    function renderPlan(plan) {
+      planContent.replaceChildren();
+      planEmpty.hidden = true;
+
+      const meta = appendText(
+        planContent,
+        "div",
+        "plan-meta",
+        `${plan.input_type || "claim"} · ${plan.input_lang || "unknown"}`,
+      );
+      if (plan.reframed_note) {
+        appendText(meta, "p", "reframed-note", plan.reframed_note);
+      }
+
+      const subClaims = Array.isArray(plan.sub_claims) ? plan.sub_claims : [];
+      if (!subClaims.length) {
+        appendText(planContent, "div", "empty-state", "검증 가능한 원자 주장이 없습니다.");
+        return;
+      }
+
+      subClaims.forEach((subClaim) => {
+        const card = document.createElement("section");
+        card.className = "plan-card";
+
+        const top = document.createElement("div");
+        top.className = "plan-card-top";
+        appendText(top, "h3", "claim-text", subClaim.text_display || subClaim.text || "");
+        appendText(top, "span", "kind-badge", subClaim.kind || "unknown");
+        card.append(top);
+
+        const routes = Array.isArray(subClaim.routes) ? subClaim.routes : [];
+        routes.forEach((route) => {
+          const routeBox = document.createElement("div");
+          routeBox.className = "route";
+          appendText(routeBox, "span", "tool-badge", route.tool || "none");
+          appendText(routeBox, "code", "route-query", route.query || "");
+          appendText(routeBox, "p", "route-why", route.why || "");
+          if (route.date_range) {
+            appendText(routeBox, "p", "route-why", `기간 · ${route.date_range}`);
+          }
+          card.append(routeBox);
+        });
+
+        appendText(card, "p", "stop-condition", `중단 조건 · ${subClaim.stop_condition || "—"}`);
+        planContent.append(card);
+      });
+    }
+
+    function flashPlan(eventType, payload) {
+      const note = document.createElement("div");
+      note.className = "plan-alert flash";
+      if (eventType === "gap") {
+        note.textContent = `근거 공백 · ${payload.sub_claim_id || "claim"} · ${payload.reason || "추가 근거가 필요합니다."}`;
+      } else {
+        const ids = Array.isArray(payload.sub_claims) ? payload.sub_claims.join(", ") : "";
+        note.textContent = `재탐색 · ${ids}${ids && payload.msg ? " · " : ""}${payload.msg || "검색어를 다시 설계합니다."}`;
+      }
+      planAlerts.prepend(note);
+      note.addEventListener("animationend", () => note.classList.remove("flash"), { once: true });
+    }
+
+    function showVerdict(html) {
+      if (typeof html !== "string") return;
+      skeleton.hidden = true;
+      verdictEmpty.hidden = true;
+      reportHost.innerHTML = html;
+      activateTab("report");
+    }
+
+    function showVisualization(html) {
+      if (typeof html !== "string" || !html) return;
+      vizFrame.setAttribute("sandbox", "allow-scripts");
+      vizFrame.setAttribute("referrerpolicy", "no-referrer");
+      vizFrame.srcdoc = html;
+      vizTab.hidden = false;
+    }
+
+    function activateTab(name) {
+      const showViz = name === "viz" && !vizTab.hidden;
+      reportTab.setAttribute("aria-selected", String(!showViz));
+      vizTab.setAttribute("aria-selected", String(showViz));
+      reportView.hidden = showViz;
+      vizView.hidden = !showViz;
+    }
+
+    function showUiError(message) {
+      skeleton.hidden = true;
+      verdictEmpty.hidden = true;
+      reportHost.replaceChildren();
+      appendText(reportHost, "div", "ui-error", message);
+    }
+
+    function handleEnvelope(envelope, runId) {
+      if (!envelope || typeof envelope !== "object" || runId !== activeRunId) return;
+      const payload = envelope.payload && typeof envelope.payload === "object" ? envelope.payload : {};
+
+      switch (envelope.type) {
+        case "run_started":
+          setStatus("검증 시작 · 주장을 원자 단위로 분석합니다.");
+          break;
+        case "agent_step":
+          setStatus(`${payload.stage || "AGENT"} · ${payload.msg || "에이전트가 판단 중입니다."}`);
+          break;
+        case "plan":
+          renderPlan(payload);
+          setStatus("검증 설계 완료 · 근거를 수집하고 있습니다.");
+          break;
+        case "gap":
+        case "replan":
+          flashPlan(envelope.type, payload);
+          setStatus("근거 공백 감지 · 검색 경로를 다시 설계합니다.");
+          break;
+        case "verdict_partial":
+          if (payload.html) showVerdict(payload.html);
+          setStatus("부분 판정이 준비되었습니다 · 남은 근거를 확인 중입니다.");
+          break;
+        case "verdict":
+          showVerdict(payload.html);
+          setStatus("판정 카드 준비 완료 · 선택 시각화를 확인 중입니다.");
+          break;
+        case "viz_ready":
+          showVisualization(payload.html);
+          setStatus("Evidence chart 준비 완료");
+          break;
+        case "error":
+          setStatus("일부 단계가 실패했습니다 · 수집된 근거로 정직한 부분 판정을 만듭니다.");
+          break;
+        case "done":
+          setStatus(payload.status === "partial" ? "부분 판정 완료" : "검증 완료");
+          if (activeSource) {
+            activeSource.close();
+            activeSource = null;
+          }
+          break;
+      }
+    }
+
+    function subscribe(runId, generation) {
+      let lastSequence = 0;
+      const source = new EventSource(`/events/${encodeURIComponent(runId)}`);
+      activeSource = source;
+
+      source.addEventListener("data", (event) => {
+        if (generation !== runGeneration || source !== activeSource || runId !== activeRunId) return;
+        const sequence = Number(event.lastEventId);
+        if (Number.isFinite(sequence) && sequence > 0) {
+          if (sequence <= lastSequence) return;
+          lastSequence = sequence;
+        }
+        try {
+          handleEnvelope(JSON.parse(event.data), runId);
+        } catch (_error) {
+          setStatus("이벤트를 읽지 못했습니다 · 원본 스트림을 확인하세요.");
+        }
+      });
+
+      source.addEventListener("error", () => {
+        if (generation !== runGeneration || source !== activeSource || runId !== activeRunId) return;
+        if (source.readyState !== EventSource.CLOSED) {
+          setStatus("스트림 재연결 중 · 이미 받은 이벤트는 유지됩니다.");
+        }
+      });
+    }
+
+    async function startRun(text) {
+      runGeneration += 1;
+      const generation = runGeneration;
+      resetWorkspace();
+      setStatus("실행을 준비하고 있습니다.");
+      runButton.disabled = true;
+      activeController = new AbortController();
+
+      try {
+        const response = await fetch("/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: activeController.signal,
+        });
+        const responsePayload = await response.json().catch(() => ({}));
+        if (!response.ok || typeof responsePayload.run_id !== "string") {
+          throw new Error(`Run request failed (${response.status})`);
+        }
+        if (generation !== runGeneration) return;
+
+        activeController = null;
+        activeRunId = responsePayload.run_id;
+        const streamUrl = `/stream.html?run=${encodeURIComponent(activeRunId)}`;
+        rawFrame.src = streamUrl;
+        popoutLink.href = streamUrl;
+        popoutLink.setAttribute("aria-disabled", "false");
+        subscribe(activeRunId, generation);
+        setStatus("실행 연결 완료 · 라이브 이벤트를 기다립니다.");
+      } catch (error) {
+        if (generation !== runGeneration || (error && error.name === "AbortError")) return;
+        activeController = null;
+        showUiError("실행을 시작하지 못했습니다. 서버 연결과 환경 변수를 확인하세요.");
+        setStatus("실행 시작 실패");
+      } finally {
+        if (generation === runGeneration) runButton.disabled = false;
+      }
+    }
+
+    function copySource(button) {
+      if (button.dataset.copyText) return button.dataset.copyText;
+      if (button.dataset.copyTarget) {
+        try {
+          const target = reportHost.querySelector(button.dataset.copyTarget);
+          if (target) return target.textContent.trim();
+        } catch (_error) {
+          return "";
+        }
+      }
+      const box = button.closest("[data-copy-box], .safe-phrasing, .safe-phrasing-box, .pt-safe-phrasing, .pt-safe");
+      if (!box) return "";
+      const target = box.querySelector("[data-copy-source], .safe-text, .safe-phrasing-text, .pt-safe-text, p, blockquote");
+      return target ? target.textContent.trim() : "";
+    }
+
+    async function copyPlainText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+      const temporary = document.createElement("textarea");
+      temporary.value = text;
+      temporary.setAttribute("readonly", "");
+      temporary.style.position = "fixed";
+      temporary.style.opacity = "0";
+      document.body.append(temporary);
+      temporary.select();
+      const copied = document.execCommand("copy");
+      temporary.remove();
+      if (!copied) throw new Error("copy failed");
+    }
+
+    reportHost.addEventListener("click", async (event) => {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest(
+        "button[data-copy], button[data-copy-target], button[data-copy-text], button[data-copy-safe], button.copy-button, button.copy-btn, button.pt-copy",
+      );
+      if (!button || !reportHost.contains(button)) return;
+      const text = copySource(button);
+      if (!text) return;
+      const original = button.textContent;
+      try {
+        await copyPlainText(text);
+        button.textContent = "복사됨";
+      } catch (_error) {
+        button.textContent = "복사 실패";
+      }
+      window.setTimeout(() => {
+        if (button.isConnected) button.textContent = original;
+      }, 1400);
+    });
+
+    reportTab.addEventListener("click", () => activateTab("report"));
+    vizTab.addEventListener("click", () => activateTab("viz"));
+
+    claimForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = claimInput.value.trim();
+      if (!text) {
+        claimInput.focus();
+        return;
+      }
+      startRun(text);
+    });
+
+    window.addEventListener("pagehide", () => {
+      runGeneration += 1;
+      closeConnections();
+    });
+
+    if (new URLSearchParams(window.location.search).get("demo") === "1") {
+      if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+      document.documentElement.classList.add("demo");
+      const prepareProjector = () => {
+        claimInput.focus({ preventScroll: true });
+        window.scrollTo({ top: 0, behavior: "auto" });
+      };
+      if (document.readyState === "complete") prepareProjector();
+      else window.addEventListener("load", prepareProjector, { once: true });
+    }
+  </script>
+</body>
+</html>
