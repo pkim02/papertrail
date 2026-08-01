@@ -40,22 +40,93 @@ class LinerClient:
     trace: TraceFn
     budget: LinerBudget = field(default_factory=LinerBudget)
     api_key: str = field(default_factory=lambda: os.environ.get("LINER_API_KEY", ""))
+    _result_tasks: dict[str, asyncio.Task[None]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     # ---------------- internals ----------------
 
+    @staticmethod
+    async def _await_critical(task: asyncio.Task[None]) -> None:
+        """Let a tiny trace write finish even if cancellation is requested again."""
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+        task.result()
+
     async def _traced(self, name: str, args: dict) -> str:
         call_id = f"lc_{uuid.uuid4().hex[:8]}"
-        await self.trace("tool_call", {"id": call_id, "name": name, "args": args})
+        t0 = time.time()
+        call_task = asyncio.create_task(
+            self.trace("tool_call", {"id": call_id, "name": name, "args": args})
+        )
+        try:
+            await asyncio.shield(call_task)
+        except asyncio.CancelledError as cancelled:
+            # Finish the call event before its paired cancellation result so a
+            # deadline can never leave a dangling tool_call in the trace.
+            try:
+                await self._await_critical(call_task)
+                result_task = self._ensure_result_task(
+                    call_id, name, t0, {}, "CancelledError: call cancelled"
+                )
+                await self._await_critical(result_task)
+            finally:
+                raise cancelled
         return call_id
 
-    async def _result(self, call_id: str, name: str, t0: float, result: Any, error: str | None = None):
+    def _ensure_result_task(
+        self,
+        call_id: str,
+        name: str,
+        t0: float,
+        result: Any,
+        error: str | None = None,
+    ) -> asyncio.Task[None]:
         preview = json.dumps(result, ensure_ascii=False, default=str)
         if len(preview) > 2000:
             preview = preview[:2000] + "…[truncated]"
-        await self.trace("tool_result", {
+        payload = {
             "id": call_id, "name": name, "elapsed_ms": int((time.time() - t0) * 1000),
             "error": error, "result": json.loads(preview) if error is None and len(preview) <= 2000 else preview,
-        })
+        }
+        # A cancellation may arrive while the result is being traced. Reusing
+        # the same shielded task makes result emission idempotent on retry.
+        result_task = self._result_tasks.get(call_id)
+        if result_task is None:
+            result_task = asyncio.create_task(self.trace("tool_result", payload))
+            self._result_tasks[call_id] = result_task
+        return result_task
+
+    async def _result(
+        self,
+        call_id: str,
+        name: str,
+        t0: float,
+        result: Any,
+        error: str | None = None,
+    ) -> None:
+        result_task = self._ensure_result_task(call_id, name, t0, result, error)
+        try:
+            await asyncio.shield(result_task)
+        except asyncio.CancelledError as cancelled:
+            try:
+                await self._await_critical(result_task)
+            finally:
+                raise cancelled
+
+    async def _result_then_cancel(
+        self, call_id: str, name: str, t0: float, cancelled: asyncio.CancelledError
+    ) -> None:
+        try:
+            result_task = self._ensure_result_task(
+                call_id, name, t0, {}, "CancelledError: call cancelled"
+            )
+            await self._await_critical(result_task)
+        finally:
+            raise cancelled
 
     async def _post_json(self, path: str, body: dict, timeout: float) -> dict:
         async with httpx.AsyncClient(timeout=timeout) as cx:
@@ -95,15 +166,17 @@ class LinerClient:
         args = {"query": query, "lang": lang, "max_results": max_results,
                 **({"date_range": date_range} if date_range else {})}
         call_id = await self._traced(name, args); t0 = time.time()
-        if MOCK:
-            res = _mock_search(query, scholar=False)
-            await self._result(call_id, name, t0, res); return res
-        if not self.budget.take():
-            await self._result(call_id, name, t0, [], "budget_exhausted"); return []
         try:
+            if MOCK:
+                res = _mock_search(query, scholar=False)
+                await self._result(call_id, name, t0, res); return res
+            if not self.budget.take():
+                await self._result(call_id, name, t0, [], "budget_exhausted"); return []
             data = await self._post_json("/api/v1/tools/search/web", args, TIMEOUTS["search_web"])
             res = data.get("results", [])
             await self._result(call_id, name, t0, res); return res
+        except asyncio.CancelledError as cancelled:
+            await self._result_then_cancel(call_id, name, t0, cancelled)
         except Exception as e:  # degrade, never raise into the pipeline
             await self._result(call_id, name, t0, [], f"{type(e).__name__}: {e}"); return []
 
@@ -112,15 +185,17 @@ class LinerClient:
         name = "liner.search_scholar"
         args = {"query": query, "max_results": max_results}
         call_id = await self._traced(name, args); t0 = time.time()
-        if MOCK:
-            res = _mock_search(query, scholar=True)
-            await self._result(call_id, name, t0, res); return res
-        if not self.budget.take():
-            await self._result(call_id, name, t0, [], "budget_exhausted"); return []
         try:
+            if MOCK:
+                res = _mock_search(query, scholar=True)
+                await self._result(call_id, name, t0, res); return res
+            if not self.budget.take():
+                await self._result(call_id, name, t0, [], "budget_exhausted"); return []
             data = await self._post_json("/api/v1/tools/search/scholar", args, TIMEOUTS["search_scholar"])
             res = data.get("results", [])
             await self._result(call_id, name, t0, res); return res
+        except asyncio.CancelledError as cancelled:
+            await self._result_then_cancel(call_id, name, t0, cancelled)
         except Exception as e:
             await self._result(call_id, name, t0, [], f"{type(e).__name__}: {e}")
             return await self.search_web(query + " study evidence", max_results=max_results)  # fallback path
@@ -131,13 +206,13 @@ class LinerClient:
         """POST /api/v1/agents/quick-answer -> {"answer": str, "references": [...]}  (~200 chars, <=3 refs)"""
         name = "liner.quick_answer"
         call_id = await self._traced(name, {"question": question}); t0 = time.time()
-        if MOCK:
-            res = {"answer": f"[mock] short grounded answer for: {question}", "references": _mock_search(question, False)[:2]}
-            await self._result(call_id, name, t0, res); return res
-        if not self.budget.take():
-            await self._result(call_id, name, t0, {}, "budget_exhausted"); return {"answer": "", "references": []}
         answer, refs = [], []
         try:
+            if MOCK:
+                res = {"answer": f"[mock] short grounded answer for: {question}", "references": _mock_search(question, False)[:2]}
+                await self._result(call_id, name, t0, res); return res
+            if not self.budget.take():
+                await self._result(call_id, name, t0, {}, "budget_exhausted"); return {"answer": "", "references": []}
             async for ev in self._post_sse("/api/v1/agents/quick-answer",
                                            {"messages": [{"role": "user", "content": question}]},
                                            TIMEOUTS["quick_answer"]):
@@ -150,6 +225,8 @@ class LinerClient:
                     raise RuntimeError(str(ev.get("data")))
             res = {"answer": "".join(answer), "references": refs}
             await self._result(call_id, name, t0, res); return res
+        except asyncio.CancelledError as cancelled:
+            await self._result_then_cancel(call_id, name, t0, cancelled)
         except Exception as e:
             await self._result(call_id, name, t0, {}, f"{type(e).__name__}: {e}")
             return {"answer": "", "references": []}
@@ -158,15 +235,15 @@ class LinerClient:
         """POST /api/v1/agents/search -> {"answer", "references", "chunks"} with inline [n] citations."""
         name = f"liner.search_agent_{mode}"
         call_id = await self._traced(name, {"question": question, "mode": mode}); t0 = time.time()
-        if MOCK:
-            res = {"answer": f"[mock cited synthesis [1]] for: {question}",
-                   "references": _mock_search(question, mode == "scholar")[:4],
-                   "chunks": [{"num": 1, "content": "mock chunk", "sourceTitle": "Mock", "sourceUrl": "https://example.org"}]}
-            await self._result(call_id, name, t0, res); return res
-        if not self.budget.take():
-            await self._result(call_id, name, t0, {}, "budget_exhausted"); return {"answer": "", "references": [], "chunks": []}
         answer, refs, chunks = [], [], []
         try:
+            if MOCK:
+                res = {"answer": f"[mock cited synthesis [1]] for: {question}",
+                       "references": _mock_search(question, mode == "scholar")[:4],
+                       "chunks": [{"num": 1, "content": "mock chunk", "sourceTitle": "Mock", "sourceUrl": "https://example.org"}]}
+                await self._result(call_id, name, t0, res); return res
+            if not self.budget.take():
+                await self._result(call_id, name, t0, {}, "budget_exhausted"); return {"answer": "", "references": [], "chunks": []}
             async for ev in self._post_sse("/api/v1/agents/search",
                                            {"messages": [{"role": "user", "content": question}],
                                             "mode": mode, "lang": lang},
@@ -182,6 +259,8 @@ class LinerClient:
                     raise RuntimeError(str(ev.get("data")))
             res = {"answer": "".join(answer), "references": refs, "chunks": chunks}
             await self._result(call_id, name, t0, res); return res
+        except asyncio.CancelledError as cancelled:
+            await self._result_then_cancel(call_id, name, t0, cancelled)
         except Exception as e:
             await self._result(call_id, name, t0, {}, f"{type(e).__name__}: {e}")
             return {"answer": "", "references": [], "chunks": []}
@@ -191,11 +270,11 @@ class LinerClient:
         BONUS PANEL ONLY — 20-30s avg latency per official docs. Caller must not await on critical path."""
         name = "liner.visualization"
         call_id = await self._traced(name, {"query": query}); t0 = time.time()
-        if MOCK:
-            await self._result(call_id, name, t0, {"theme": "mock"}); return "<!DOCTYPE html><html><body>[mock viz]</body></html>"
-        if not self.budget.take():
-            await self._result(call_id, name, t0, {}, "budget_exhausted"); return None
         try:
+            if MOCK:
+                await self._result(call_id, name, t0, {"theme": "mock"}); return "<!DOCTYPE html><html><body>[mock viz]</body></html>"
+            if not self.budget.take():
+                await self._result(call_id, name, t0, {}, "budget_exhausted"); return None
             async for ev in self._post_sse("/api/v1/tools/visualization",
                                            {"query": query, "appearance": "light"},
                                            TIMEOUTS["visualization"]):
@@ -206,6 +285,8 @@ class LinerClient:
                 if ev.get("type") == "data-error":
                     raise RuntimeError(str(ev.get("data")))
             await self._result(call_id, name, t0, {}, "no data-atlas event"); return None
+        except asyncio.CancelledError as cancelled:
+            await self._result_then_cancel(call_id, name, t0, cancelled)
         except Exception as e:
             await self._result(call_id, name, t0, {}, f"{type(e).__name__}: {e}"); return None
 

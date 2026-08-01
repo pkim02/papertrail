@@ -55,6 +55,7 @@ class RunState:
     report_html: str | None = None
     current_stage: str = "startup"
     terminal: bool = False
+    completed_at: float | None = None
     persistence_error: str | None = None
     attempt_generation: int = 0
     pipeline_done: bool = False
@@ -64,6 +65,9 @@ class RunState:
 
 
 RUNS: dict[str, RunState] = {}
+_PRUNE_LOCK = asyncio.Lock()
+_PRUNE_TASK: asyncio.Task[None] | None = None
+_PRUNE_REQUESTED = False
 
 
 class TraceSink(Protocol):
@@ -118,33 +122,135 @@ def _run_retention() -> int:
         return 20
 
 
-def _prune_run_dirs(protected: set[str]) -> None:
-    if not RUNS_DIR.exists():
+def _run_dir_mtime(path: Path) -> float:
+    mtimes: list[float] = []
+    for candidate in (path, path / "trace.jsonl", path / "report.html"):
+        try:
+            mtimes.append(candidate.stat().st_mtime)
+        except OSError:
+            continue
+    return max(mtimes, default=0.0)
+
+
+def _snapshot_run_dirs() -> tuple[Path, ...]:
+    """Capture candidates before yielding so newly active runs cannot be pruned."""
+    try:
+        if not RUNS_DIR.exists():
+            return ()
+        return tuple(
+            path
+            for path in RUNS_DIR.iterdir()
+            if path.is_dir()
+            and not path.is_symlink()
+            and RUN_ID_RE.fullmatch(path.name)
+        )
+    except OSError:
+        return ()
+
+
+def _prune_run_dirs(
+    protected: set[str],
+    finished_at: dict[str, float] | None = None,
+    snapshot: tuple[Path, ...] | None = None,
+) -> None:
+    try:
+        root = RUNS_DIR.resolve()
+    except OSError:
         return
-    root = RUNS_DIR.resolve()
     candidates = [
         path
-        for path in RUNS_DIR.iterdir()
-        if path.is_dir()
+        for path in (snapshot if snapshot is not None else _snapshot_run_dirs())
+        if path.name not in protected
+        and path.is_dir()
         and not path.is_symlink()
-        and RUN_ID_RE.fullmatch(path.name)
-        and path.name not in protected
     ]
-    candidates.sort(key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+    known_finished_at = finished_at or {}
+    candidates.sort(
+        key=lambda path: (
+            known_finished_at[path.name]
+            if path.name in known_finished_at
+            else _run_dir_mtime(path),
+            path.name,
+        ),
+        reverse=True,
+    )
     for stale in candidates[_run_retention() :]:
-        resolved = stale.resolve()
-        if resolved.parent == root:
-            shutil.rmtree(resolved)
+        try:
+            resolved = stale.resolve()
+            if resolved.parent == root:
+                shutil.rmtree(resolved)
+        except OSError:
+            continue
 
 
 async def _prune_finished_runs() -> None:
-    protected = {
-        run_id
-        for run_id, state in RUNS.items()
-        if (state.task and not state.task.done())
-        or (state.bonus_task and not state.bonus_task.done())
-    }
-    await asyncio.to_thread(_prune_run_dirs, protected)
+    async with _PRUNE_LOCK:
+        directory_snapshot = _snapshot_run_dirs()
+        protected: set[str] = set()
+        finished: list[tuple[str, RunState]] = []
+        finished_at: dict[str, float] = {}
+        for run_id, state in RUNS.items():
+            active = (
+                not state.terminal
+                or bool(state.subscribers)
+                or bool(state.task and not state.task.done())
+                or bool(state.bonus_task and not state.bonus_task.done())
+            )
+            if active:
+                protected.add(run_id)
+            else:
+                finished.append((run_id, state))
+                finished_at[run_id] = (
+                    state.completed_at
+                    if state.completed_at is not None
+                    else _run_dir_mtime(RUNS_DIR / run_id)
+                )
+
+        finished.sort(
+            key=lambda item: (finished_at[item[0]], item[0]), reverse=True
+        )
+        for run_id, state in finished[_run_retention() :]:
+            if RUNS.get(run_id) is state:
+                RUNS.pop(run_id)
+
+        await asyncio.to_thread(
+            _prune_run_dirs, protected, finished_at, directory_snapshot
+        )
+
+
+async def _drain_prune_requests() -> None:
+    global _PRUNE_REQUESTED
+    while True:
+        _PRUNE_REQUESTED = False
+        try:
+            await _prune_finished_runs()
+        except Exception:
+            # Retention is best-effort and must never damage a completed run.
+            pass
+        if not _PRUNE_REQUESTED:
+            return
+
+
+def _prune_task_done(task: asyncio.Task[None]) -> None:
+    global _PRUNE_TASK
+    try:
+        task.exception()
+    except asyncio.CancelledError:
+        pass
+    if _PRUNE_TASK is task:
+        _PRUNE_TASK = None
+
+
+def _schedule_prune() -> None:
+    global _PRUNE_REQUESTED, _PRUNE_TASK
+    _PRUNE_REQUESTED = True
+    if _PRUNE_TASK is not None and not _PRUNE_TASK.done():
+        return
+    try:
+        _PRUNE_TASK = asyncio.get_running_loop().create_task(_drain_prune_requests())
+    except RuntimeError:
+        return
+    _PRUNE_TASK.add_done_callback(_prune_task_done)
 
 
 class Tracer:
@@ -205,6 +311,7 @@ class Tracer:
                 queue.put_nowait((sequence, event))
             if event_type == "done":
                 self.state.terminal = True
+                self.state.completed_at = time.time()
 
 
 class AttemptTracer:
@@ -249,6 +356,7 @@ async def _subscribe(state: RunState, after_sequence: int = 0) -> AsyncIterator[
     finally:
         async with state.lock:
             state.subscribers.discard(queue)
+        _schedule_prune()
 
 
 def _ledger_from_state(state: RunState) -> EvidenceLedger:
@@ -380,7 +488,7 @@ async def _finish_with_visualization(
     finally:
         tracer.state.viz_done = True
         await tracer("done", {"run_id": tracer.state.run_id, "status": "complete"})
-        await _prune_finished_runs()
+        _schedule_prune()
 
 
 async def _invoke_pipeline(input_text: str, tracer: TraceSink) -> VerdictReport:
@@ -402,6 +510,7 @@ def _consume_task_result(task: asyncio.Task[Any]) -> None:
         task.exception()
     except asyncio.CancelledError:
         pass
+    _schedule_prune()
 
 
 async def _execute_run(state: RunState) -> None:
@@ -449,7 +558,7 @@ async def _execute_run(state: RunState) -> None:
         await tracer("stats", report.stats.model_dump(mode="json"))
         await tracer("done", {"run_id": state.run_id, "status": "partial"})
         state.pipeline_done = True
-        await _prune_finished_runs()
+        _schedule_prune()
 
 
 app = FastAPI(title="PaperTrail", version="0.1.0")

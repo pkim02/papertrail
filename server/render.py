@@ -6,10 +6,12 @@ owns copy-button behaviour and any other interaction beyond native HTML.
 """
 from __future__ import annotations
 
+import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
+from ipaddress import ip_address
 from math import isfinite
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from .schemas import EvidenceItem, EvidenceLedger, VerdictReport
 
@@ -37,6 +39,9 @@ _TIER_CLASSES = {
     "T4": "pt-tier-t4",
     "T5": "pt-tier-t5",
 }
+
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
+_BROWSER_IPV4_NUMBER = re.compile(r"(?:[0-9]+|0x[0-9a-f]+)", re.ASCII)
 
 _CSS = """<style>
 .pt-report{--pt-ink:#111827;--pt-muted:#6b7280;--pt-line:#e5e7eb;--pt-panel:#f8fafc;box-sizing:border-box;width:100%;max-width:1080px;margin:0 auto;color:var(--pt-ink);font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.55}
@@ -114,29 +119,123 @@ def _nonnegative_int(value: object) -> int:
         return 0
 
 
+def _browser_ipv6(value: int) -> str:
+    """Serialize an IPv6 integer using the browser/WHATWG compressed form."""
+    pieces = [(value >> (16 * (7 - index))) & 0xFFFF for index in range(8)]
+    best_start = -1
+    best_length = 1
+    index = 0
+    while index < len(pieces):
+        if pieces[index] != 0:
+            index += 1
+            continue
+        end = index
+        while end < len(pieces) and pieces[end] == 0:
+            end += 1
+        if end - index > best_length:
+            best_start = index
+            best_length = end - index
+        index = end
+
+    rendered = [format(piece, "x") for piece in pieces]
+    if best_start < 0:
+        return ":".join(rendered)
+    prefix = ":".join(rendered[:best_start])
+    suffix = ":".join(rendered[best_start + best_length :])
+    return f"{prefix}::{suffix}"
+
+
+def _canonical_hostname(value: str) -> str | None:
+    """Return a browser-unambiguous ASCII DNS name or IP literal."""
+    if not value or not value.isascii() or "%" in value:
+        return None
+
+    try:
+        address = ip_address(value)
+    except ValueError:
+        if ":" in value:
+            return None
+    else:
+        rendered = (
+            _browser_ipv6(int(address)) if address.version == 6 else address.compressed.lower()
+        )
+        return f"[{rendered}]" if address.version == 6 else rendered
+
+    trailing_dot = value.endswith(".")
+    dns_name = value[:-1] if trailing_dot else value
+    if not dns_name or len(dns_name) > 253:
+        return None
+    labels = dns_name.lower().split(".")
+    if any(not _DNS_LABEL.fullmatch(label) for label in labels):
+        return None
+
+    # WHATWG treats a final decimal/hexadecimal label as an IPv4 candidate.
+    # Reject these instead of allowing forms such as 2130706433 or 127.1 to
+    # navigate to a different canonical address than the badge displays.
+    if _BROWSER_IPV4_NUMBER.fullmatch(labels[-1]):
+        return None
+
+    for label in labels:
+        if not label.startswith("xn--"):
+            continue
+        try:
+            decoded = label.encode("ascii").decode("idna")
+            recoded = decoded.encode("idna").decode("ascii")
+        except UnicodeError:
+            return None
+        if recoded.lower() != label:
+            return None
+
+    return dns_name.lower() + ("." if trailing_dot else "")
+
+
 def _safe_http_url(value: object) -> str | None:
     raw = "" if value is None else str(value).strip()
     if not raw:
         return None
+    # Reject browser-ambiguous separators, whitespace, and all C0/C1 controls.
+    if "\\" in raw or any(
+        character.isspace() or ord(character) < 32 or 127 <= ord(character) <= 159
+        for character in raw
+    ):
+        return None
     try:
         parsed = urlsplit(raw)
+        hostname = parsed.hostname
+        port = parsed.port
     except ValueError:
         return None
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.netloc
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         return None
-    return raw
+
+    canonical_hostname = _canonical_hostname(hostname)
+    if canonical_hostname is None:
+        return None
+    netloc = canonical_hostname + (f":{port}" if port is not None else "")
+    return urlunsplit(
+        (parsed.scheme.lower(), netloc, parsed.path, parsed.query, parsed.fragment)
+    )
 
 
 def _source_hostname(item: EvidenceItem, safe_url: str | None) -> str:
-    if item.source.hostname.strip():
-        return item.source.hostname.strip()
     if safe_url:
         try:
             hostname = urlsplit(safe_url).hostname
         except ValueError:
             hostname = None
         if hostname:
-            return hostname
+            canonical_hostname = _canonical_hostname(hostname)
+            if canonical_hostname:
+                return canonical_hostname
+    fallback_hostname = _canonical_hostname(item.source.hostname.strip())
+    if fallback_hostname:
+        return fallback_hostname
     return "출처"
 
 

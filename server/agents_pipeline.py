@@ -39,12 +39,9 @@ async def run_pipeline(input_text: str, trace) -> VerdictReport:
     run_id = f"r_{uuid.uuid4().hex[:8]}"
     liner = LinerClient(trace=trace)
     stats = RunStats()
-    repair_used = False
-    repair_lock = asyncio.Lock()
 
     async def run_structured(agent, prompt: str, stage: str, validator=None):
-        """Run one structured call and spend the run's sole repair on this call only."""
-        nonlocal repair_used
+        """Run one structured call with one retry scoped to this exact call."""
 
         async def once():
             stats.openai_calls += 1
@@ -56,10 +53,6 @@ async def run_pipeline(input_text: str, trace) -> VerdictReport:
         try:
             return await once()
         except (ModelBehaviorError, PipelineIntegrityError):
-            async with repair_lock:
-                if repair_used:
-                    raise
-                repair_used = True
             await trace(
                 "agent_step",
                 {
@@ -72,7 +65,12 @@ async def run_pipeline(input_text: str, trace) -> VerdictReport:
 
     # ---- S1 plan ----
     await trace("agent_step", {"stage": "S1", "msg": "decomposing & routing"})
-    plan: PlanOutput = await run_structured(decomposer, input_text, "S1")
+    plan: PlanOutput = await run_structured(
+        decomposer,
+        input_text,
+        "S1",
+        validator=_validate_plan_shape,
+    )
     for claim_index, sub_claim in enumerate(plan.sub_claims, 1):
         sub_claim.id = f"c{claim_index}"
     await trace("plan", plan.model_dump())
@@ -80,7 +78,7 @@ async def run_pipeline(input_text: str, trace) -> VerdictReport:
                             input_lang=plan.input_lang, sub_claims=plan.sub_claims)
     claim_slots = {sub_claim.id: index for index, sub_claim in enumerate(plan.sub_claims, 1)}
 
-    if plan.input_type == "not_checkable" or not plan.sub_claims:
+    if plan.input_type == "not_checkable":
         return _empty_report(run_id, input_text, plan, stats, t0)  # CODING-AGENT: honest "no checkable claim" card
 
     # ---- S2+S3 retrieve & grade (parallel per sub-claim) ----
@@ -119,11 +117,20 @@ async def run_pipeline(input_text: str, trace) -> VerdictReport:
                       f"ALTERNATE-ANGLE queries (synonyms, drop qualifiers, adjacent terminology). "
                       f"Return PlanOutput with ONLY these sub-claims.\n{_as_json([sc.model_dump() for sc in thin])}\n"
                       f"Original input: {input_text}")
-        plan2: PlanOutput = await run_structured(decomposer, replan_ctx, "S4")
         expected_ids = {sc.id for sc in thin}
-        returned_ids = [sc.id for sc in plan2.sub_claims]
-        if len(returned_ids) != len(expected_ids) or set(returned_ids) != expected_ids:
-            raise PipelineIntegrityError("round-2 plan changed sub-claim identity")
+
+        def validate_round_two(value: PlanOutput) -> None:
+            _validate_plan_shape(value)
+            returned_ids = [sc.id for sc in value.sub_claims]
+            if len(returned_ids) != len(expected_ids) or set(returned_ids) != expected_ids:
+                raise PipelineIntegrityError("round-2 plan changed sub-claim identity")
+
+        plan2: PlanOutput = await run_structured(
+            decomposer,
+            replan_ctx,
+            "S4",
+            validator=validate_round_two,
+        )
         async with asyncio.TaskGroup() as group:
             for sc in plan2.sub_claims:
                 if sc.checkable:
@@ -155,12 +162,22 @@ class PipelineIntegrityError(ValueError):
     """A structured result is valid JSON but violates PaperTrail's evidence contract."""
 
 
+def _validate_plan_shape(plan: PlanOutput) -> None:
+    if plan.input_type == "not_checkable":
+        if plan.sub_claims:
+            raise PipelineIntegrityError("not-checkable plan must not contain sub-claims")
+        return
+    if not plan.sub_claims:
+        raise PipelineIntegrityError("checkable/opinion plan must contain at least one sub-claim")
+
+
 def _validate_report_citations(report: VerdictReport, ledger: EvidenceLedger) -> None:
     evidence_by_claim: dict[str, set[str]] = {}
     for item in ledger.evidence:
         evidence_by_claim.setdefault(item.sub_claim_id, set()).add(item.id)
 
-    valid_claim_ids = {sub_claim.id for sub_claim in ledger.sub_claims}
+    planned_claim_ids = [sub_claim.id for sub_claim in ledger.sub_claims]
+    valid_claim_ids = set(planned_claim_ids)
     seen_claim_ids: set[str] = set()
     for sub_claim in report.sub_claims:
         if sub_claim.id not in valid_claim_ids or sub_claim.id in seen_claim_ids:
@@ -176,6 +193,11 @@ def _validate_report_citations(report: VerdictReport, ledger: EvidenceLedger) ->
         allowed = evidence_by_claim.get(sub_claim.id, set())
         if any(reference is not None and reference not in allowed for reference in references):
             raise PipelineIntegrityError("verdict cites missing or cross-claim evidence")
+
+    missing_claim_ids = valid_claim_ids - seen_claim_ids
+    if missing_claim_ids or len(report.sub_claims) != len(planned_claim_ids):
+        missing = ", ".join(sorted(missing_claim_ids)) or "unknown"
+        raise PipelineIntegrityError(f"verdict omits planned sub-claim(s): {missing}")
 
 
 async def _retrieve(sc: SubClaimPlan, liner: LinerClient) -> list[dict]:
