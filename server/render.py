@@ -55,6 +55,13 @@ _CSS = """<style>
 .pt-confidence{color:var(--pt-muted);font-size:13px;font-weight:750}
 .pt-headline{margin:15px 0 8px;font-size:clamp(24px,4vw,38px);line-height:1.18;letter-spacing:-.025em;overflow-wrap:anywhere}
 .pt-stats{margin:0;color:var(--pt-muted);font-size:13px;font-variant-numeric:tabular-nums}
+.pt-profile{margin-top:20px;padding:17px;border:1px solid #dbe3df;border-radius:15px;background:#f8fbf9}
+.pt-profile-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.pt-profile-title{margin:0;font-size:15px;font-weight:850;letter-spacing:-.01em}
+.pt-decision{display:inline-flex;align-items:center;border-radius:999px;padding:6px 10px;color:#fff;font-size:11px;font-weight:900;letter-spacing:.05em}.pt-d-publish{background:#047857}.pt-d-revise{background:#b45309}.pt-d-hold{background:#b91c1c}.pt-d-na{background:#64748b}
+.pt-profile-bar{display:flex;width:100%;height:14px;margin-top:14px;overflow:hidden;border-radius:999px;background:#d1d5db}.pt-profile-segment{display:block;height:100%}.pt-profile-supported{background:#16a34a}.pt-profile-contested{background:#d97706}.pt-profile-risky{background:#dc2626}
+.pt-profile-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}.pt-profile-stat{padding:9px;border:1px solid #e2e8e5;border-radius:10px;background:#fff}.pt-profile-stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.pt-profile-stat span{display:block;color:#475569;font-size:10px;font-weight:800;line-height:1.35}.pt-profile-empty{margin-top:13px;padding:12px;border-radius:10px;background:#e5e7eb;color:#4b5563;font-size:12px;font-weight:750;text-align:center}
+.pt-profile-note{margin:10px 0 0;color:var(--pt-muted);font-size:10px;line-height:1.45}
 .pt-subclaims{display:grid;gap:14px;margin-top:16px}
 .pt-subclaim{padding:20px;border:1px solid var(--pt-line);border-radius:16px;background:#fff}
 .pt-sub-title{margin:0;font-size:18px;line-height:1.35;overflow-wrap:anywhere}
@@ -75,7 +82,7 @@ _CSS = """<style>
 .pt-missing-evidence,.pt-incomplete{padding:11px 13px;border:1px dashed #9ca3af;border-radius:12px;background:#f3f4f6;color:#4b5563;font-size:13px;font-weight:750;overflow-wrap:anywhere}
 .pt-incomplete{margin-top:16px;text-align:center}
 .pt-safe{position:relative;margin-top:16px;padding:20px;border:1px solid #bfdbfe;border-radius:16px;background:#eff6ff}.pt-safe-label{margin:0;color:#1e40af;font-size:13px;font-weight:850}.pt-safe-text{margin:11px 0 0;color:#172554;font-size:16px;font-weight:650;white-space:pre-wrap;overflow-wrap:anywhere}.pt-copy{appearance:none;border:1px solid #93c5fd;border-radius:9px;padding:6px 10px;background:#fff;color:#1d4ed8;font:inherit;font-size:12px;font-weight:800;cursor:pointer}.pt-copy:hover{background:#dbeafe}.pt-copy:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
-@media (max-width:640px){.pt-report-header,.pt-subclaim,.pt-safe{padding:16px}.pt-headline{font-size:25px}}
+@media (max-width:640px){.pt-report-header,.pt-subclaim,.pt-safe{padding:16px}.pt-headline{font-size:25px}.pt-profile-grid{grid-template-columns:1fr}.pt-profile-stat{display:flex;align-items:center;justify-content:space-between;gap:10px}.pt-profile-stat b{font-size:18px}}
 </style>"""
 
 
@@ -253,6 +260,89 @@ def _meter_widths(supports: int, mixed: int, contradicts: int) -> tuple[int, int
     return widths[0], widths[1], widths[2]
 
 
+def _render_evidence_profile(report: VerdictReport, incomplete: bool) -> str:
+    """Summarize equal-weighted checkable-claim verdicts without inventing a truth score."""
+    supported = 0
+    contested = 0
+    risky = 0
+    for sub_claim in report.sub_claims:
+        verdict = _enum_value(sub_claim.verdict)
+        if verdict == "supported":
+            supported += 1
+        elif verdict == "mixed":
+            contested += 1
+        elif verdict in {"contradicted", "unverifiable"}:
+            risky += 1
+        # not_a_claim is intentionally excluded from the checkable-claim denominator.
+
+    total = supported + contested + risky
+    if incomplete or risky:
+        decision_label, decision_class = "게시 보류 · HOLD", "pt-d-hold"
+    elif contested:
+        decision_label, decision_class = "수정 후 게시 · REVISE", "pt-d-revise"
+    elif supported:
+        decision_label, decision_class = "게시 가능 · PUBLISH", "pt-d-publish"
+    else:
+        decision_label, decision_class = "해당 없음 · N/A", "pt-d-na"
+
+    if total == 0:
+        profile_body = (
+            '<div class="pt-profile-empty">'
+            "검증 가능한 사실 주장 없음 · No checkable claims"
+            "</div>"
+        )
+    else:
+        supported_pct, contested_pct, risky_pct = _meter_widths(
+            supported, contested, risky
+        )
+        bar = "".join(
+            (
+                '<span class="pt-profile-segment pt-profile-supported" '
+                f'style="width:{supported_pct}%"></span>',
+                '<span class="pt-profile-segment pt-profile-contested" '
+                f'style="width:{contested_pct}%"></span>',
+                '<span class="pt-profile-segment pt-profile-risky" '
+                f'style="width:{risky_pct}%"></span>',
+            )
+        )
+        aria = (
+            f"Supported {supported_pct}%, Contested {contested_pct}%, "
+            f"Risky as written {risky_pct}%"
+        )
+        profile_body = (
+            f'<div class="pt-profile-bar" role="img" aria-label="{aria}">{bar}</div>'
+            '<div class="pt-profile-grid">'
+            '<div class="pt-profile-stat"><b>'
+            f"{supported_pct}%"
+            '</b><span>근거 지지 · Supported ('
+            f"{supported}"
+            ")</span></div>"
+            '<div class="pt-profile-stat"><b>'
+            f"{contested_pct}%"
+            '</b><span>근거 충돌 · Contested ('
+            f"{contested}"
+            ")</span></div>"
+            '<div class="pt-profile-stat"><b>'
+            f"{risky_pct}%"
+            '</b><span>현재 문구 위험 · Risky as written ('
+            f"{risky}"
+            ")</span></div>"
+            "</div>"
+        )
+
+    return (
+        '<section class="pt-profile" data-evidence-profile>'
+        '<div class="pt-profile-head">'
+        '<h2 class="pt-profile-title">Evidence Profile · 주장 분포</h2>'
+        f'<span class="pt-decision {decision_class}">{decision_label}</span>'
+        "</div>"
+        f"{profile_body}"
+        '<p class="pt-profile-note">각 검증 가능 사실 주장을 동일 가중치로 계산한 비중입니다. '
+        "Share of extracted checkable claims · not a probability of truth.</p>"
+        "</section>"
+    )
+
+
 def _verdict_pill(verdict: object) -> str:
     value = _enum_value(verdict)
     label = _VERDICT_LABELS.get(value, "검증 불가 · Unverifiable")
@@ -403,26 +493,32 @@ def render_report(report: VerdictReport, ledger: EvidenceLedger) -> str:
         if missing_ids
         else ""
     )
+    checkable_ids = {sub_claim.id for sub_claim in ledger.sub_claims if sub_claim.checkable}
+    profile = _render_evidence_profile(
+        report,
+        incomplete=any(sub_claim_id in checkable_ids for sub_claim_id in missing_ids),
+    )
 
     return (
         f"{_CSS}"
         '<section class="pt-report" data-papertrail-report>'
         '<header class="pt-report-header">'
-        '<p class="pt-kicker">입력 주장 · Input claim</p>'
+        '<p class="pt-kicker">검증할 AI 마케팅 카피 · AI marketing copy</p>'
         f'<p class="pt-input">{_text(report.input_text)}</p>'
         '<div class="pt-overall-row">'
         f"{_verdict_pill(report.overall.verdict)}"
-        f'<span class="pt-confidence">전체 확신도 {_confidence_percent(report.overall.confidence)}%</span>'
+        f'<span class="pt-confidence">에이전트 판정 확신도 {_confidence_percent(report.overall.confidence)}%</span>'
         "</div>"
         f'<h1 class="pt-headline">{_text(report.overall.headline)}</h1>'
         f'<p class="pt-stats" aria-label="실행 통계">{stats_line}</p>'
+        f"{profile}"
         "</header>"
         f'<div class="pt-subclaims">{"".join(sections)}</div>'
         f"{incomplete}"
         '<section class="pt-safe">'
         '<div class="pt-safe-head">'
-        '<p class="pt-safe-label">그대로 인용 가능한 문장</p>'
-        '<button class="pt-copy" type="button" data-copy-safe aria-label="안전 문구 복사">복사</button>'
+        '<p class="pt-safe-label">근거가 감당할 수 있는 문장 · SAFER REWRITE</p>'
+        '<button class="pt-copy" type="button" data-copy-safe aria-label="더 안전한 문구 복사">복사</button>'
         "</div>"
         f'<p class="pt-safe-text">{_text(report.safe_phrasing)}</p>'
         "</section>"

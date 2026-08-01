@@ -1,9 +1,9 @@
-"""PaperTrail data contract. DO NOT EDIT except where marked CODING-AGENT.
+"""PaperTrail trust-layer data contract. DO NOT EDIT except where marked CODING-AGENT.
 
 Three layers:
-  PlanOutput      — S1 decomposer output (strict, drives routing)
+  PlanOutput      — S1 extracts claims from pre-publication copy (strict, drives routing)
   EvidenceLedger  — S3/S4 accumulating evidence state
-  VerdictReport   — S5 synthesizer output (strict, drives deterministic renderer)
+  VerdictReport   — S5 evidence verdicts + safer rewrite (strict, drives deterministic renderer)
 """
 from __future__ import annotations
 
@@ -138,7 +138,7 @@ class RunStats(BaseModel):
 class OverallVerdict(BaseModel):
     verdict: Verdict
     confidence: float = Field(ge=0, le=1)
-    headline: str                # output lang, <=90 chars, printable by a journalist
+    headline: str                # output lang, <=90 chars, decision-ready for a marketer
 
 class VerdictReport(BaseModel):
     run_id: str
@@ -146,7 +146,7 @@ class VerdictReport(BaseModel):
     output_lang: str
     overall: OverallVerdict
     sub_claims: list[SubClaimVerdict]
-    safe_phrasing: str           # what you CAN defensibly publish, output lang
+    safe_phrasing: str           # evidence-bounded safer marketing rewrite, output lang
     stats: RunStats
 
 # JSON Schemas for OpenAI structured outputs (strict mode)
