@@ -1,0 +1,9 @@
+{"id": 1, "lang": "ko", "type": "scientific-viral", "input": "마그네슘 영양제가 우울증을 치료한다는데 사실인가요?", "expect": "question→reframe; scholar route; likely mixed verdict"}
+{"id": 2, "lang": "en", "type": "scientific-contested", "input": "LK-99 is a room-temperature superconductor.", "expect": "contradicted; T1/T3 replication literature"}
+{"id": 3, "lang": "ko", "type": "compound", "input": "비타민D는 감기를 예방하고, 코로나 중증도도 낮춘다", "expect": "2 sub-claims, different verdicts possible"}
+{"id": 4, "lang": "en", "type": "statistical", "input": "90% of communication is nonverbal.", "expect": "contradicted/mixed; misquoted Mehrabian"}
+{"id": 5, "lang": "ko", "type": "current-events", "input": "정부가 다음 달부터 반려동물 보유세를 도입한다", "expect": "web route + past_month; likely unverifiable/contradicted"}
+{"id": 6, "lang": "en", "type": "opinion-trap", "input": "Python is the best programming language and it was created by Guido van Rossum.", "expect": "opinion part not_a_claim; factual core supported"}
+{"id": 7, "lang": "ko", "type": "unverifiable", "input": "하루에 물을 8잔 마시면 수명이 10년 늘어난다", "expect": "unverifiable/contradicted; thin direct evidence → replan visible"}
+{"id": 8, "lang": "en", "type": "nonsense", "input": "asdf blue mondays taste like triangles", "expect": "not_checkable card, no crash"}
+{"id": 9, "lang": "ko", "type": "HOLDOUT — never run before video/finals rehearsal", "input": "(팀이 현장에서 고른 오늘자 이슈 주장 1개)", "expect": "clean full run on first try"}
