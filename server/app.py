@@ -391,25 +391,10 @@ async def _invoke_pipeline(input_text: str, tracer: TraceSink) -> VerdictReport:
 
 
 async def _run_with_structured_repair(state: RunState, tracer: Tracer) -> VerdictReport:
+    """Run once; the pipeline retries only the exact failing structured agent call."""
     state.attempt_generation += 1
-    first = AttemptTracer(tracer, state.attempt_generation)
-    try:
-        return await _invoke_pipeline(state.input_text, first)
-    except Exception as exc:
-        from agents.exceptions import ModelBehaviorError
-
-        if not isinstance(exc, ModelBehaviorError):
-            raise
-        state.attempt_generation += 1
-        await tracer(
-            "agent_step",
-            {
-                "stage": "repair",
-                "msg": "structured output invalid; retrying once",
-            },
-        )
-        second = AttemptTracer(tracer, state.attempt_generation)
-        return await _invoke_pipeline(state.input_text, second)
+    guarded = AttemptTracer(tracer, state.attempt_generation)
+    return await _invoke_pipeline(state.input_text, guarded)
 
 
 def _consume_task_result(task: asyncio.Task[Any]) -> None:
@@ -445,6 +430,9 @@ async def _execute_run(state: RunState) -> None:
         )
         state.bonus_task.add_done_callback(_consume_task_result)
     except Exception as exc:
+        # Invalidate the guarded tracer before rendering the partial card so a
+        # cancelled sibling cannot append late ledger events after fallback.
+        state.attempt_generation += 1
         await tracer(
             "error",
             {

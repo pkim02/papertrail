@@ -353,6 +353,7 @@
     .viz-view { min-height: 100%; }
 
     .report-host { padding: 16px; }
+    html.demo .report-host { width: 83.333333%; zoom: 1.2; }
 
     .viz-frame {
       display: block;
@@ -541,11 +542,21 @@
     const reportView = document.getElementById("report-view");
     const vizView = document.getElementById("viz-view");
     const vizFrame = document.getElementById("viz-frame");
+    const pageParams = new URLSearchParams(window.location.search);
+    const demoMode = pageParams.get("demo") === "1";
 
     let activeSource = null;
     let activeController = null;
     let activeRunId = null;
     let runGeneration = 0;
+
+    function rawStreamUrl(runId = "") {
+      const params = new URLSearchParams();
+      if (runId) params.set("run", runId);
+      if (demoMode) params.set("demo", "1");
+      const query = params.toString();
+      return query ? `/stream.html?${query}` : "/stream.html";
+    }
 
     function setStatus(message) {
       status.textContent = message;
@@ -579,7 +590,7 @@
       verdictEmpty.hidden = true;
       skeleton.hidden = false;
       reportHost.replaceChildren();
-      rawFrame.src = "/stream.html";
+      rawFrame.src = rawStreamUrl();
       popoutLink.removeAttribute("href");
       popoutLink.setAttribute("aria-disabled", "true");
       vizTab.hidden = true;
@@ -776,7 +787,7 @@
 
         activeController = null;
         activeRunId = responsePayload.run_id;
-        const streamUrl = `/stream.html?run=${encodeURIComponent(activeRunId)}`;
+        const streamUrl = rawStreamUrl(activeRunId);
         rawFrame.src = streamUrl;
         popoutLink.href = streamUrl;
         popoutLink.setAttribute("aria-disabled", "false");
@@ -863,9 +874,10 @@
       closeConnections();
     });
 
-    if (new URLSearchParams(window.location.search).get("demo") === "1") {
+    if (demoMode) {
       if ("scrollRestoration" in history) history.scrollRestoration = "manual";
       document.documentElement.classList.add("demo");
+      rawFrame.src = rawStreamUrl();
       const prepareProjector = () => {
         claimInput.focus({ preventScroll: true });
         window.scrollTo({ top: 0, behavior: "auto" });

@@ -243,8 +243,14 @@ def render_report(report: VerdictReport, ledger: EvidenceLedger) -> str:
     )
 
     evidence_by_id: dict[str, EvidenceItem] = {}
+    duplicate_evidence_ids: set[str] = set()
     for item in ledger.evidence:
-        evidence_by_id.setdefault(item.id, item)
+        if item.id in evidence_by_id:
+            duplicate_evidence_ids.add(item.id)
+        else:
+            evidence_by_id[item.id] = item
+    for evidence_id in duplicate_evidence_ids:
+        evidence_by_id.pop(evidence_id, None)
 
     sections: list[str] = []
     for sub_claim in report.sub_claims:
@@ -257,10 +263,10 @@ def render_report(report: VerdictReport, ledger: EvidenceLedger) -> str:
         evidence_parts: list[str] = []
         for evidence_id in ordered_ids:
             item = evidence_by_id.get(evidence_id)
-            if item is None:
+            if item is None or item.sub_claim_id != sub_claim.id:
                 evidence_parts.append(
                     '<div class="pt-missing-evidence">'
-                    f"근거 레코드 누락 · {_text(evidence_id)}"
+                    f"근거 레코드 누락 또는 무결성 오류 · {_text(evidence_id)}"
                     "</div>"
                 )
             else:

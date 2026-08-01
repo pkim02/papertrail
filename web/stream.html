@@ -14,6 +14,8 @@
       font-size: 13px;
     }
 
+    html.demo { font-size: 15.6px; }
+
     * { box-sizing: border-box; }
 
     html,
@@ -64,13 +66,17 @@
   <script>
     "use strict";
 
+    const pageParams = new URLSearchParams(window.location.search);
+    if (pageParams.get("demo") === "1") {
+      document.documentElement.classList.add("demo");
+    }
     const stream = document.getElementById("stream");
     let activeSource = null;
     let activeRunId = null;
     let lastSequence = 0;
 
     function runFromLocation() {
-      return new URLSearchParams(window.location.search).get("run") || "";
+      return pageParams.get("run") || "";
     }
 
     function closeSource() {
