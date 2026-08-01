@@ -154,14 +154,16 @@ async def check_openai() -> bool:
         response = await client.responses.create(
             model=completion_model,
             input="Reply with one character.",
-            max_output_tokens=1,
+            # The current Responses API rejects values below 16 even when the
+            # prompt asks for a one-character answer.
+            max_output_tokens=16,
             store=False,
         )
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         response_ok = bool(getattr(response, "id", None))
         result_line(
             response_ok,
-            "OpenAI 1-token completion",
+            "OpenAI minimal completion",
             f"model={completion_model} elapsed_ms={elapsed_ms} status={getattr(response, 'status', 'unknown')}",
         )
         return bool(model_ids) and response_ok and configured_ok
